@@ -68,7 +68,7 @@ ORPHE COREを選んだ場合、サンプルアプリはCORE用の`Orphe`クラ�
 
 データが存在する側だけ保存ボタンが有効になります。履歴そのものを削除する場合は`Delete`を押します。
 
-CSVの`timestamp`列（センサー値の計測時刻）と`receivedAt`列（SDKの受信時刻）は、どちらもepochミリ秒の整数です。CSVのクオータニオン列（`quatW`〜`quatZ`）は、INSOLEでは`Realtime`かつ100Hz、ORPHE COREでは`Realtime`で計測した場合だけ出力されます。ORPHE COREのCSVには圧力6列（`pressureToeOutside`〜`pressureHeel`）はヘッダーを含めて出力されません。`Request` / `FIFO`、および`Realtime`の200Hzでは、これら4列はヘッダーを含めて出力されません。Euler角は全モードでCSVへ出力されません。
+CSVの`timestamp`列（センサー値の計測時刻）と`receivedAt`列（SDKの受信時刻）は、どちらもepochミリ秒の整数です。CSVのクオータニオン列（`quatW`〜`quatZ`）は、INSOLEでは`Realtime`かつ100Hz、ORPHE COREでは`Realtime`で計測した場合だけ出力されます。ORPHE COREのCSVには圧力6列（`pressureToeOutside`〜`pressureHeel`）はヘッダーを含めて出力されません。圧力列の名前はハードウェア版によらず同じです。INSL1.1の個体では、`pressureCenter`列が小趾球、`pressureMidOutside`列が土踏まず外側の値になります（[圧力センサーの配置](#圧力センサーの配置ハードウェア版)を参照）。`Request` / `FIFO`、および`Realtime`の200Hzでは、これら4列はヘッダーを含めて出力されません。Euler角は全モードでCSVへ出力されません。
 
 ### 5. 結果をシェアする
 
@@ -80,6 +80,7 @@ CSVの`timestamp`列（センサー値の計測時刻）と`receivedAt`列（SDK
 ### 圧力補正値を設定する
 
 - 左右のインソールへ接続すると、それぞれの`Pressure Calibration`ボタンが有効になります。
+- INSL1.1の個体では、圧力グラフの凡例とダイアログのch4・ch5の見出しが、小趾球（MO / Ball (lateral)）と土踏まず外側（AO / Arch (lateral)）に切り替わります。
 - 6点の圧力センサーごとに`coefficient1`、`coefficient2`、`coefficient3`、`threshold`を入力し、`Save`を押すと受信中の圧力値へ即時反映されます。
 - 設定はデバイスID別に端末へ保存され、同じデバイスへ再接続したときに自動で適用されます。
 - `Reset to defaults`を押すと、そのデバイスの保存値を削除し、全6点を既定値へ戻します。
@@ -357,6 +358,36 @@ CSVの`timestamp`列（センサー値の計測時刻）と`receivedAt`列（SDK
     - 計算式は`coefficient1 * exp(coefficient2 * milliVolt) + coefficient3`です。
     - `milliVolt <= threshold`の場合は`0N`として扱います。
     - 閾値以下、負の計算結果、または異常な入力値は`0N`として扱います。
+
+#### 圧力センサーの配置（ハードウェア版）
+
+ORPHE INSOLEは、ハードウェア版によって圧力センサーch4・ch5の位置が異なります。SDKは接続時にFW名（GET_FW_NAME）を読み、ハードウェア版を判定します。
+
+| ch | フィールド / `OrpheInsoleSensorPosition` | INSL1.0（旧配置） | INSL1.1（新配置） |
+|---|---|---|---|
+| 1 | `pressureToeInside` / `toeInside` | つま先内側 | つま先内側 |
+| 2 | `pressureMidInside` / `midInside` | 母趾球 | 母趾球 |
+| 3 | `pressureToeOutside` / `toeOutside` | つま先外側 | つま先外側 |
+| 4 | `pressureCenter` / `center` | 中足部中央 | **小趾球** |
+| 5 | `pressureMidOutside` / `midOutside` | 中足部外側 | **土踏まず外側** |
+| 6 | `pressureHeel` / `heel` | 踵 | 踵 |
+
+- 互換性のため、フィールド名とチャンネルの対応は変えていません。INSL1.1では`pressureCenter`が小趾球、`pressureMidOutside`が土踏まず外側の値です。
+- 判定ルール
+    - FW名が`INSL-1-0001`（major 1・minor 1）の場合はINSL1.1です。
+    - 例外として、`O-L4R5-35xx-BC-INSL-1-0000-20260622-01`もINSL1.1として扱います。
+    - それ以外のFWと、FW名を読めない旧個体はINSL1.0です。
+- 判定結果は`OrpheInsoleCallback.gotFirmwareInfo`で通知されます。`OrpheInsole#hardwareRevision()`と`OrpheInsole#firmwareInfo()`でも参照できます。判定が確定するまで、`hardwareRevision()`はINSL1.0を返します。
+- 部位名は`OrpheInsoleHardwareRevision#pressureSensorLabels()`で、ch1〜6の順に取得できます（`key` / `ja` / `en`）。
+
+    ```java
+    @Override
+    public void gotFirmwareInfo(@Nullable OrpheFirmwareInfo firmwareInfo,
+                                @NonNull OrpheInsoleHardwareRevision hardwareRevision) {
+        OrpheInsolePressureSensorLabel[] labels = hardwareRevision.pressureSensorLabels();
+        Log.d(TAG, hardwareRevision.label + " ch4=" + labels[3].ja + " ch5=" + labels[4].ja);
+    }
+    ```
 
 ### ORPHE COREの場合
 

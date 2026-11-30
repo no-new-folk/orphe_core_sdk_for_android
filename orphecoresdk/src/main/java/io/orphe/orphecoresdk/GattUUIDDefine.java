@@ -53,6 +53,13 @@ public class GattUUIDDefine {
     public static final UUID UUID_CHAR_ORPHE_STEP_ANALYSIS
             = UUID.fromString("4eb776dc-cf99-4af7-b2d3-ad0f791a79dd");
 
+    /**
+     * ファームウェア名（ビルド識別子・バージョン・ビルド日付）のキャラクタリスティックUUID。
+     * ORPHE COREのその他サービスに属します。
+     */
+    public static final UUID UUID_CHAR_ORPHE_GET_FW_NAME
+            = UUID.fromString("690ecd23-c460-4ce3-8b5c-c0de65eb02d2");
+
     private static UUID uuidFromShortString(String uuid) {
         return UUID.fromString(String.format("0000%s-0000-1000-8000-00805f9b34fb", uuid));
     }
