@@ -47,6 +47,8 @@ import io.orphe.orphecoresdk.OrpheCoreStatus;
 import io.orphe.orphecoresdk.OrpheGyroRange;
 import io.orphe.orphecoresdk.OrpheInsole;
 import io.orphe.orphecoresdk.OrpheInsoleCallback;
+import io.orphe.orphecoresdk.OrpheFirmwareInfo;
+import io.orphe.orphecoresdk.OrpheInsoleHardwareRevision;
 import io.orphe.orphecoresdk.OrpheInsolePressureCalibration;
 import io.orphe.orphecoresdk.OrpheInsoleSamplingRate;
 import io.orphe.orphecoresdk.OrpheInsoleSensorConfig;
@@ -186,6 +188,12 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
+        @Override
+        public void gotFirmwareInfo(OrpheFirmwareInfo firmwareInfo,
+                                    @NonNull OrpheInsoleHardwareRevision hardwareRevision) {
+            configurePressureChart(true, hardwareRevision);
+        }
+
         @SuppressLint("MissingPermission")
         @Override
         public void onScan(BluetoothDevice bluetoothDevice, OrpheScanedMeta meta) {
@@ -228,6 +236,12 @@ public class MainActivity extends AppCompatActivity {
             if(mBatteryStatusTextViewRight != null) {
                 mBatteryStatusTextViewRight.setText(value.batteryStatus.name());
             }
+        }
+
+        @Override
+        public void gotFirmwareInfo(OrpheFirmwareInfo firmwareInfo,
+                                    @NonNull OrpheInsoleHardwareRevision hardwareRevision) {
+            configurePressureChart(false, hardwareRevision);
         }
 
         @SuppressLint("MissingPermission")
@@ -905,6 +919,7 @@ public class MainActivity extends AppCompatActivity {
                 this,
                 sideLabel + " pressure calibration",
                 mPressureCalibrationStorage.load(deviceId),
+                insole.hardwareRevision(),
                 new PressureCalibrationDialog.Listener() {
                     @Override
                     public void onSave(@NonNull OrpheInsolePressureCalibration calibration) {
@@ -1113,11 +1128,28 @@ public class MainActivity extends AppCompatActivity {
         mLeftAccChart.configure("Left acc", "X", "Y", "Z");
         mLeftGyroChart.configure("Left gyro", "X", "Y", "Z");
         mLeftQuatChart.configure("Left quat", "W", "X", "Y", "Z");
-        mLeftPressureChart.configure("Left pressure", "TO", "MO", "TI", "C", "MI", "H");
+        configurePressureChart(true, OrpheInsoleHardwareRevision.INSL1_0);
         mRightAccChart.configure("Right acc", "X", "Y", "Z");
         mRightGyroChart.configure("Right gyro", "X", "Y", "Z");
         mRightQuatChart.configure("Right quat", "W", "X", "Y", "Z");
-        mRightPressureChart.configure("Right pressure", "TO", "MO", "TI", "C", "MI", "H");
+        configurePressureChart(false, OrpheInsoleHardwareRevision.INSL1_0);
+    }
+
+    /**
+     * 圧力グラフの凡例をハードウェア版に合わせる。系列はSensorSample.fromInsoleの順
+     * （ch3, ch5, ch1, ch4, ch2, ch6）。INSL1.1ではch4が小趾球（MO）、ch5が土踏まず外側（AO）になる。
+     */
+    private void configurePressureChart(boolean left, @NonNull OrpheInsoleHardwareRevision revision) {
+        final SensorLineChartView chart = left ? mLeftPressureChart : mRightPressureChart;
+        if (chart == null) {
+            return;
+        }
+        final String title = (left ? "Left" : "Right") + " pressure";
+        if (revision == OrpheInsoleHardwareRevision.INSL1_1) {
+            chart.configure(title + " (INSL1.1)", "TO", "AO", "TI", "MO", "MI", "H");
+        } else {
+            chart.configure(title, "TO", "MO", "TI", "C", "MI", "H");
+        }
     }
 
     private void handleSensorSamples(boolean left, SensorSample[] samples) {

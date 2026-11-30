@@ -118,6 +118,7 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/label_center"
             style="@style/PressureCalibrationSensorLabel"
             android:text="Center" />
 
@@ -143,6 +144,7 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/label_mid_outside"
             style="@style/PressureCalibrationSensorLabel"
             android:text="Mid outside" />
 
