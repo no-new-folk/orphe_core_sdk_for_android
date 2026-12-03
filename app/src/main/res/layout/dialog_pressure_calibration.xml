@@ -118,8 +118,9 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/label_pressure_channel_4"
             style="@style/PressureCalibrationSensorLabel"
-            android:text="Center" />
+            android:text="Midfoot (center)" />
 
         <LinearLayout style="@style/PressureCalibrationInputRow">
             <LinearLayout style="@style/PressureCalibrationInputContainer">
@@ -143,8 +144,9 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/label_pressure_channel_5"
             style="@style/PressureCalibrationSensorLabel"
-            android:text="Mid outside" />
+            android:text="Midfoot (lateral)" />
 
         <LinearLayout style="@style/PressureCalibrationInputRow">
             <LinearLayout style="@style/PressureCalibrationInputContainer">

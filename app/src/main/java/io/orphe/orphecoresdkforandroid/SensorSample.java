@@ -3,6 +3,7 @@ package io.orphe.orphecoresdkforandroid;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import io.orphe.orphecoresdk.OrpheInsoleHardwareRevision;
 import io.orphe.orphecoresdk.OrpheInsoleValue;
 import io.orphe.orphecoresdk.OrpheSensorValue;
 import io.orphe.orphecoresdk.OrpheSidePosition;
@@ -12,6 +13,14 @@ import io.orphe.orphecoresdk.OrpheSidePosition;
  * グラフ表示とCSV保存で同じように扱うためのサンプルアプリ内の値。
  */
 public final class SensorSample {
+    /** pressures と同じ順序（ch3、ch5、ch1、ch4、ch2、ch6）のグラフ凡例。 */
+    static String[] pressureChartLabels(@Nullable OrpheInsoleHardwareRevision revision) {
+        if (revision == OrpheInsoleHardwareRevision.INSL1_1) {
+            return new String[]{"TO", "Arch", "TI", "Ball", "MI", "H"};
+        }
+        return new String[]{"TO", "MO", "TI", "C", "MI", "H"};
+    }
+
     public enum DeviceType {
         insole("INSOLE"),
         core("CORE");

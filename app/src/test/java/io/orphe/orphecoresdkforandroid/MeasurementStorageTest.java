@@ -6,12 +6,14 @@ import java.util.Collections;
 
 import io.orphe.orphecoresdk.OrpheAccRange;
 import io.orphe.orphecoresdk.OrpheGyroRange;
+import io.orphe.orphecoresdk.OrpheInsoleHardwareRevision;
 import io.orphe.orphecoresdk.OrpheInsoleSamplingRate;
 import io.orphe.orphecoresdk.OrpheInsoleValue;
 import io.orphe.orphecoresdk.OrpheSensorReceiveMode;
 import io.orphe.orphecoresdk.OrpheSensorValue;
 import io.orphe.orphecoresdk.OrpheSidePosition;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 
@@ -37,6 +39,33 @@ public class MeasurementStorageTest {
         assertFalse(lines[0].contains("euler"));
         assertEquals("pressureToeOutside", header[11]);
         assertEquals(value.pressureToeOutside, Double.parseDouble(row[11]), 0.0);
+    }
+
+    @Test
+    public void pressureLegendUsesPlacementButCsvKeepsTheExistingCh4AndCh5Columns() {
+        final String[] oldLabels = SensorSample.pressureChartLabels(OrpheInsoleHardwareRevision.INSL1_0);
+        final String[] newLabels = SensorSample.pressureChartLabels(OrpheInsoleHardwareRevision.INSL1_1);
+        assertArrayEquals(oldLabels, SensorSample.pressureChartLabels(null));
+        assertEquals("C", oldLabels[3]);
+        assertEquals("MO", oldLabels[1]);
+        assertEquals("Ball", newLabels[3]);
+        assertEquals("Arch", newLabels[1]);
+
+        final OrpheInsoleValue value = createValue();
+        final SensorSample sample = SensorSample.fromInsole(value);
+        assertEquals(value.pressureCenter, sample.pressures[3], 0.0);
+        assertEquals(value.pressureMidOutside, sample.pressures[1], 0.0);
+        final String[] csv = MeasurementStorage.toCsv(
+                Collections.singletonList(sample),
+                OrpheSensorReceiveMode.realtime,
+                OrpheInsoleSamplingRate.hz200
+        ).split("\n");
+        final String[] header = csv[0].split(",");
+        final String[] row = csv[1].split(",");
+        assertEquals("pressureCenter", header[10]);
+        assertEquals("pressureMidOutside", header[8]);
+        assertEquals(value.pressureCenter, Double.parseDouble(row[10]), 0.0);
+        assertEquals(value.pressureMidOutside, Double.parseDouble(row[8]), 0.0);
     }
 
     @Test

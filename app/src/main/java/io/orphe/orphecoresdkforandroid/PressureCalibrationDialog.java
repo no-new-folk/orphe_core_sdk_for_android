@@ -4,12 +4,15 @@ import android.content.Context;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 
+import io.orphe.orphecoresdk.OrpheInsoleHardwareRevision;
 import io.orphe.orphecoresdk.OrpheInsolePressureCalibration;
 import io.orphe.orphecoresdk.OrpheInsolePressureCoefficient;
+import io.orphe.orphecoresdk.OrpheInsoleSensorPosition;
 
 /**
  * 6点の圧力補正値を編集するサンプルダイアログです。
@@ -27,6 +30,7 @@ final class PressureCalibrationDialog {
     static void show(
             @NonNull Context context,
             @NonNull String title,
+            @NonNull OrpheInsoleHardwareRevision revision,
             @NonNull OrpheInsolePressureCalibration initialCalibration,
             @NonNull Listener listener
     ) {
@@ -35,6 +39,10 @@ final class PressureCalibrationDialog {
                 null,
                 false
         );
+        final TextView channel4Label = content.findViewById(R.id.label_pressure_channel_4);
+        final TextView channel5Label = content.findViewById(R.id.label_pressure_channel_5);
+        channel4Label.setText(revision.pressureSensorLabel(OrpheInsoleSensorPosition.center));
+        channel5Label.setText(revision.pressureSensorLabel(OrpheInsoleSensorPosition.midOutside));
         final EditText[] coefficient1Fields = findFields(content, new int[]{
                 R.id.input_toe_inside_c1,
                 R.id.input_mid_inside_c1,

@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothGattCharacteristic;
 import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothProfile;
+import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanFilter;
@@ -49,6 +50,11 @@ public class OrpheInsole {
     private static final long SCAN_PERIOD = 20000; // スキャンの期間（ミリ秒）
     private static final int SYNC_DATE_TIME_TRY_COUNT = 3;
     private static final long SYNC_DATE_TIME_WAIT_MS = 100;
+    private static final long STARTUP_GATT_TIMEOUT_MS = 1500L;
+
+    private enum StartupStep {
+        notification, firmware, deviceInfo, dateTime, serialNumber
+    }
     private static final long SENSOR_COMMAND_INTERVAL_MS = 100L;
     private static final int SAMPLING_RATE_MAX_RETRY_COUNT = 3;
     private static final long SAMPLING_RATE_RETRY_DELAY_MS = 500L;
@@ -56,7 +62,14 @@ public class OrpheInsole {
     private final OrpheInsoleCallback mOrpheCallback;
     private BluetoothLeScanner mBluetoothLeScanner;
     private BluetoothDevice mBluetoothDevice;
-    private BluetoothGatt mBluetoothGatt;
+    private volatile BluetoothGatt mBluetoothGatt;
+    private final Handler mConnectionHandler = new Handler(Looper.getMainLooper());
+    private StartupStep mStartupStep;
+    private Runnable mStartupTimeout;
+    private boolean mSensorNotificationsEnabled;
+    private boolean mSensorConfigReady;
+    private volatile OrpheInsoleHardwareRevision mHardwareRevision =
+            OrpheInsoleHardwareRevision.INSL1_0;
     private final Handler mHandler = new Handler();
     public final OrpheSidePosition sidePosition;
 
@@ -86,7 +99,7 @@ public class OrpheInsole {
     private final OrpheInsoleSamplingRateGuard mSamplingRateGuard =
             new OrpheInsoleSamplingRateGuard(SAMPLING_RATE_MAX_RETRY_COUNT);
     private boolean mSamplingRateValidationActive;
-    private boolean mClosed;
+    private volatile boolean mClosed;
     private final Runnable mScanTimeoutRunnable = new Runnable() {
         @SuppressLint("MissingPermission")
         @Override
@@ -128,6 +141,15 @@ public class OrpheInsole {
         cancelRequestingSensorDataInternal();
         applySensorConfigAfterNotificationStarted(false);
     };
+
+    /**
+     * 接続中のインソールの圧力センサー配置を返します。
+     * 接続前、判定前、FW情報が取得できない場合はINSL1.0です。
+     */
+    @NonNull
+    public OrpheInsoleHardwareRevision getHardwareRevision() {
+        return mHardwareRevision;
+    }
 
     private volatile OrpheInsolePressureCalibration mPressureCalibration =
             OrpheInsolePressureCalibration.DEFAULT;
@@ -181,7 +203,7 @@ public class OrpheInsole {
     }
 
     @NonNull
-    private OrpheCoreStatus mStatus = OrpheCoreStatus.none;
+    private volatile OrpheCoreStatus mStatus = OrpheCoreStatus.none;
 
     /**
      * 対応する[BluetoothDevice]を返します。
@@ -361,7 +383,8 @@ public class OrpheInsole {
         mQuaternionTimeline.clear();
         mSensorConfig = sensorConfig;
         createFifoRequester();
-        if (mStatus == OrpheCoreStatus.connected && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (mStatus == OrpheCoreStatus.connected && mSensorConfigReady
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             cancelRequestingSensorDataInternal();
             if (previousReceiveMode != OrpheSensorReceiveMode.realtime
                     && sensorConfig.receiveMode == OrpheSensorReceiveMode.realtime) {
@@ -468,6 +491,7 @@ public class OrpheInsole {
         }
         mQuaternionTimeline.clear();
         mStatus = OrpheCoreStatus.disconnecting;
+        mHardwareRevision = OrpheInsoleHardwareRevision.INSL1_0;
         if (mBluetoothGatt != null) {
             mBluetoothGatt.disconnect();
         }
@@ -490,19 +514,21 @@ public class OrpheInsole {
         // 接続中にスキャンのタイムアウトが発火してstopScanされるのを防ぎます。
         mHandler.removeCallbacks(mScanTimeoutRunnable);
         mBluetoothLeScanner.stopScan(scanCallback);
-        if (mBluetoothGatt != null && mBluetoothGatt.getDevice().equals(device)) {
-            Log.d(TAG, "BluetoothGatt already exists, try to connect");
-            mStatus = OrpheCoreStatus.connecting;
-            mBluetoothGatt.connect();
-        } else {
-            try {
-                // connect to the GATT server on the device
-                Log.d(TAG, "connect try to connect:" + device.getAddress());
-                mStatus = OrpheCoreStatus.connecting;
-                mBluetoothGatt = device.connectGatt(mContext, true, mBluetoothGattCallback);
-            } catch (IllegalArgumentException e) {
-                Log.w(TAG, "Device not found with provided address.");
-            }
+        // 接続ごとにGATTを作り、前の接続からのコールバックを識別できるようにする。
+        resetConnectionStartup();
+        if (mBluetoothGatt != null) {
+            mBluetoothGatt.close();
+            mBluetoothGatt = null;
+        }
+        Log.d(TAG, "connect try to connect:" + device.getAddress());
+        mStatus = OrpheCoreStatus.connecting;
+        try {
+            mBluetoothGatt = device.connectGatt(mContext, true, mBluetoothGattCallback);
+        } catch (IllegalArgumentException e) {
+            Log.w(TAG, "Device not found with provided address.", e);
+        }
+        if (mBluetoothGatt == null) {
+            mStatus = OrpheCoreStatus.none;
         }
     }
 
@@ -512,45 +538,52 @@ public class OrpheInsole {
      */
     @SuppressLint("MissingPermission")
     public void getDeviceInfo() {
-        if (mStatus != OrpheCoreStatus.connected || mBluetoothGatt == null) {
-            return;
+        readDeviceInfo(mBluetoothGatt);
+    }
+
+    @SuppressLint("MissingPermission")
+    private boolean readDeviceInfo(@Nullable BluetoothGatt gatt) {
+        if (!isConnectedGatt(gatt)) {
+            return false;
         }
-        BluetoothGattService service = mBluetoothGatt.getService(GattUUIDDefine.UUID_SERVICE_ORPHE_INFORMATION);
+        BluetoothGattService service = gatt.getService(GattUUIDDefine.UUID_SERVICE_ORPHE_INFORMATION);
         if (service == null) {
             Log.d(TAG, "Could not get service: " + GattUUIDDefine.UUID_SERVICE_ORPHE_INFORMATION.toString());
-            return;
+            return false;
         }
         BluetoothGattCharacteristic characteristic = service.getCharacteristic(GattUUIDDefine.UUID_CHAR_ORPHE_DEVICE_INFORMATION);
         if (characteristic == null) {
             Log.d(TAG, "Could not get characteristic: " + GattUUIDDefine.UUID_CHAR_ORPHE_DEVICE_INFORMATION.toString());
-            return;
+            return false;
         }
-        mBluetoothGatt.readCharacteristic(characteristic);
+        return gatt.readCharacteristic(characteristic);
     }
 
     @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
     @SuppressLint("MissingPermission")
-    private void setDeviceInfo(byte[] value) {
-        if (mStatus != OrpheCoreStatus.connected || mBluetoothGatt == null) {
-            return;
+    private boolean setDeviceInfo(byte[] value) {
+        final BluetoothGatt gatt = mBluetoothGatt;
+        if (!isConnectedGatt(gatt)) {
+            return false;
         }
-        BluetoothGattService service = mBluetoothGatt.getService(GattUUIDDefine.UUID_SERVICE_ORPHE_INFORMATION);
+        BluetoothGattService service = gatt.getService(GattUUIDDefine.UUID_SERVICE_ORPHE_INFORMATION);
         if (service == null) {
             Log.d(TAG, "Could not get service: " + GattUUIDDefine.UUID_SERVICE_ORPHE_INFORMATION.toString());
-            return;
+            return false;
         }
         BluetoothGattCharacteristic characteristic = service.getCharacteristic(GattUUIDDefine.UUID_CHAR_ORPHE_DEVICE_INFORMATION);
         if (characteristic == null) {
             Log.d(TAG, "Could not get characteristic: " + GattUUIDDefine.UUID_CHAR_ORPHE_DEVICE_INFORMATION.toString());
-            return;
+            return false;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            mBluetoothGatt.writeCharacteristic(
-                    characteristic, value, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
+            return gatt.writeCharacteristic(
+                    characteristic, value, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+                    == BluetoothStatusCodes.SUCCESS;
         } else {
             characteristic.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
             characteristic.setValue(value);
-            mBluetoothGatt.writeCharacteristic(characteristic);
+            return gatt.writeCharacteristic(characteristic);
         }
     }
 
@@ -587,6 +620,7 @@ public class OrpheInsole {
     @SuppressLint("MissingPermission")
     public void close() {
         mClosed = true;
+        resetConnectionStartup();
         resetSamplingRateGuard();
         mHandler.removeCallbacksAndMessages(null);
         stopRequestLoop();
@@ -628,7 +662,12 @@ public class OrpheInsole {
             finishSyncDateTime();
             return;
         }
-        new Handler(Looper.getMainLooper()).postDelayed(this::readDateTimeForSync, SYNC_DATE_TIME_WAIT_MS);
+        final BluetoothGatt gatt = mBluetoothGatt;
+        mConnectionHandler.postDelayed(() -> {
+            if (isConnectedGatt(gatt) && mSyncDateTimeInProgress) {
+                readDateTimeForSync();
+            }
+        }, SYNC_DATE_TIME_WAIT_MS);
     }
 
     @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
@@ -643,18 +682,17 @@ public class OrpheInsole {
         mSyncDateTimeTotalRttMillis = 0;
         mSyncDateTimeReadStartMillis = 0;
         mSyncDateTimeCharacteristic = null;
-        if (mStatus != OrpheCoreStatus.connected || mBluetoothGatt == null || characteristic == null) {
+        final BluetoothGatt gatt = mBluetoothGatt;
+        if (!isConnectedGatt(gatt) || characteristic == null) {
             return;
         }
         final LocalDateTime now = LocalDateTime.now().plusNanos(offsetMillis * 1_000_000L);
         final byte[] value = OrpheDateTime.toBytes(now);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            mBluetoothGatt.writeCharacteristic(
-                    characteristic, value, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
-        } else {
-            characteristic.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
-            characteristic.setValue(value);
-            mBluetoothGatt.writeCharacteristic(characteristic);
+        final boolean issued = gatt.writeCharacteristic(
+                characteristic, value, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+                == BluetoothStatusCodes.SUCCESS;
+        if (!issued && mStartupStep == StartupStep.dateTime) {
+            readInitialSerialNumber(gatt);
         }
     }
 
@@ -720,9 +758,9 @@ public class OrpheInsole {
         if (mSensorConfig.receiveMode != OrpheSensorReceiveMode.realtime) {
             mQuaternionTimeline.clear();
         }
-        Handler handler = new Handler(Looper.getMainLooper());
-        handler.postDelayed(() -> {
-            if (mClosed || mStatus != OrpheCoreStatus.connected) {
+        final BluetoothGatt gatt = mBluetoothGatt;
+        mConnectionHandler.postDelayed(() -> {
+            if (!isConnectedGatt(gatt)) {
                 return;
             }
             if (mSensorConfig.receiveMode == OrpheSensorReceiveMode.realtime) {
@@ -735,9 +773,8 @@ public class OrpheInsole {
             // Realtimeの100Hz/200Hzモードを経由せず、直接requestへ切り替える。
             mSamplingRateValidationActive = false;
             setSensorRequestMode(OrpheSensorRequestMode.request);
-            handler.postDelayed(() -> {
-                if (mClosed
-                        || mStatus != OrpheCoreStatus.connected
+            mConnectionHandler.postDelayed(() -> {
+                if (!isConnectedGatt(gatt)
                         || mSensorConfig.receiveMode == OrpheSensorReceiveMode.realtime) {
                     return;
                 }
@@ -905,7 +942,12 @@ public class OrpheInsole {
      */
     @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
     public void getCurrentSerialNumber() {
-        setDeviceInfo(new byte[]{11, 1});
+        requestCurrentSerialNumber();
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
+    private boolean requestCurrentSerialNumber() {
+        return setDeviceInfo(new byte[]{11, 1});
     }
 
     /**
@@ -1238,101 +1280,253 @@ public class OrpheInsole {
         return hexString.toString();
     }
 
+    private boolean isConnectedGatt(@Nullable BluetoothGatt gatt) {
+        return !mClosed && gatt != null && gatt == mBluetoothGatt
+                && mStatus == OrpheCoreStatus.connected;
+    }
+
+    private void resetConnectionStartup() {
+        mHardwareRevision = OrpheInsoleHardwareRevision.INSL1_0;
+        mSensorNotificationsEnabled = false;
+        mSensorConfigReady = false;
+        mSyncDateTimeInProgress = false;
+        mSyncDateTimeCharacteristic = null;
+        clearStartupStep();
+    }
+
+    private void clearStartupStep() {
+        if (mStartupTimeout != null) {
+            mConnectionHandler.removeCallbacks(mStartupTimeout);
+            mStartupTimeout = null;
+        }
+        mStartupStep = null;
+    }
+
+    private void awaitStartupStep(BluetoothGatt gatt, StartupStep step, Runnable onTimeout) {
+        clearStartupStep();
+        mStartupStep = step;
+        mStartupTimeout = () -> {
+            if (isConnectedGatt(gatt) && mStartupStep == step) {
+                Log.d(TAG, "GATT startup timed out: " + step);
+                onTimeout.run();
+            }
+        };
+        mConnectionHandler.postDelayed(mStartupTimeout, STARTUP_GATT_TIMEOUT_MS);
+    }
+
+    @SuppressLint("MissingPermission")
+    private void enableSensorNotifications(BluetoothGatt gatt) {
+        final BluetoothGattService service =
+                gatt.getService(GattUUIDDefine.UUID_SERVICE_ORPHE_OTHER_SERVICE);
+        final BluetoothGattCharacteristic sensor = service == null ? null
+                : service.getCharacteristic(GattUUIDDefine.UUID_CHAR_ORPHE_SENSOR_VALUES);
+        final BluetoothGattDescriptor cccd = sensor == null ? null
+                : sensor.getDescriptor(GattUUIDDefine.UUID_DESC_CLIENT_CHAR_CONFIG);
+        if (cccd == null || (sensor.getProperties() & BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0
+                || !gatt.setCharacteristicNotification(sensor, true)) {
+            readFirmwareRevision(gatt);
+            return;
+        }
+        final byte[] value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE;
+        final boolean issued = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ? gatt.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
+                : cccd.setValue(value) && gatt.writeDescriptor(cccd);
+        if (issued) {
+            awaitStartupStep(gatt, StartupStep.notification, () -> readFirmwareRevision(gatt));
+        } else {
+            readFirmwareRevision(gatt);
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void readFirmwareRevision(BluetoothGatt gatt) {
+        final BluetoothGattService service =
+                gatt.getService(GattUUIDDefine.UUID_SERVICE_ORPHE_OTHER_SERVICE);
+        final BluetoothGattCharacteristic firmware = service == null ? null
+                : service.getCharacteristic(GattUUIDDefine.UUID_CHAR_ORPHE_GET_FW_NAME);
+        if (firmware != null && gatt.readCharacteristic(firmware)) {
+            awaitStartupStep(gatt, StartupStep.firmware, () -> resolveHardwareRevision(gatt, null));
+        } else {
+            resolveHardwareRevision(gatt, null);
+        }
+    }
+
+    private void resolveHardwareRevision(BluetoothGatt gatt, @Nullable byte[] firmware) {
+        clearStartupStep();
+        mHardwareRevision = OrpheInsoleHardwareRevision.fromFirmwarePayload(firmware);
+        Log.d(TAG, "圧力センサー配置: " + mHardwareRevision);
+        mOrpheCallback.onHardwareRevisionResolved(mHardwareRevision);
+        if (!isConnectedGatt(gatt)) {
+            return;
+        }
+        if (readDeviceInfo(gatt)) {
+            awaitStartupStep(gatt, StartupStep.deviceInfo, () -> finishInitialDeviceInfo(gatt));
+        } else {
+            finishInitialDeviceInfo(gatt);
+        }
+    }
+
+    private void finishInitialDeviceInfo(BluetoothGatt gatt) {
+        clearStartupStep();
+        if (!isConnectedGatt(gatt) || !mSensorNotificationsEnabled) {
+            return;
+        }
+        mOrpheCallback.onStartNotify(GattUUIDDefine.UUID_CHAR_ORPHE_SENSOR_VALUES);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isConnectedGatt(gatt)) {
+            awaitStartupStep(gatt, StartupStep.dateTime, () -> readInitialSerialNumber(gatt));
+            syncDateTime();
+            if (!mSyncDateTimeInProgress && mStartupStep == StartupStep.dateTime) {
+                readInitialSerialNumber(gatt);
+            }
+        }
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
+    private void readInitialSerialNumber(BluetoothGatt gatt) {
+        mSyncDateTimeInProgress = false;
+        mSyncDateTimeCharacteristic = null;
+        if (requestCurrentSerialNumber()) {
+            awaitStartupStep(gatt, StartupStep.serialNumber, () -> applyInitialSensorConfig(gatt));
+        } else {
+            applyInitialSensorConfig(gatt);
+        }
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
+    private void applyInitialSensorConfig(BluetoothGatt gatt) {
+        clearStartupStep();
+        if (isConnectedGatt(gatt)) {
+            mSensorConfigReady = true;
+            applySensorConfigAfterNotificationStarted();
+        }
+    }
+
     private final BluetoothGattCallback mBluetoothGattCallback = new BluetoothGattCallback() {
-        @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
         @SuppressLint("MissingPermission")
         @Override
         public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
             Log.d(TAG, "onConnectionStateChange:" + status + " " + newState);
-            if (mClosed) {
-                gatt.close();
+            mConnectionHandler.post(() -> {
+                if (mClosed || gatt != mBluetoothGatt) {
+                    return;
+                }
+                if (status == BluetoothGatt.GATT_SUCCESS
+                        && newState == BluetoothProfile.STATE_CONNECTED) {
+                    if (mStatus != OrpheCoreStatus.connecting) {
+                        return;
+                    }
+                    resetSamplingRateGuard();
+                    resetFifoAnchorCandidate();
+                    mStatus = OrpheCoreStatus.connected;
+                    final boolean discovering = gatt.discoverServices();
+                    mOrpheCallback.onConnect(gatt.getDevice());
+                    if (!discovering && isConnectedGatt(gatt)) {
+                        mOrpheCallback.onHardwareRevisionResolved(mHardwareRevision);
+                    }
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED
+                        || status != BluetoothGatt.GATT_SUCCESS) {
+                    resetConnectionStartup();
+                    stopRequestLoop();
+                    resetSamplingRateGuard();
+                    resetFifoAnchorCandidate();
+                    mStatus = OrpheCoreStatus.none;
+                    mBluetoothDevice = null;
+                    mBluetoothGatt = null;
+                    gatt.close();
+                    mOrpheCallback.onDisconnect(gatt.getDevice());
+                    startScan();
+                }
+            });
+        }
+
+        @Override
+        public void onServicesDiscovered(BluetoothGatt gatt, int status) {
+            mConnectionHandler.post(() -> {
+                if (!isConnectedGatt(gatt)) {
+                    return;
+                }
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    outputGattServicesToLog(gatt.getServices());
+                    enableSensorNotifications(gatt);
+                } else {
+                    Log.w(TAG, "onServicesDiscovered received: " + status);
+                    mOrpheCallback.onHardwareRevisionResolved(mHardwareRevision);
+                }
+            });
+        }
+
+        @Override
+        public void onDescriptorWrite(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
+            if (!GattUUIDDefine.UUID_DESC_CLIENT_CHAR_CONFIG.equals(descriptor.getUuid())
+                    || !GattUUIDDefine.UUID_CHAR_ORPHE_SENSOR_VALUES.equals(
+                            descriptor.getCharacteristic().getUuid())) {
                 return;
             }
-            final Handler mainHandler = new Handler(Looper.getMainLooper());
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                Log.d(TAG, "connected");
-                gatt.discoverServices();
-                mainHandler.post(
-                        () -> {
-                            if (mClosed) {
-                                return;
-                            }
-                            resetSamplingRateGuard();
-                            resetFifoAnchorCandidate();
-                            mStatus = OrpheCoreStatus.connected;
-                            mOrpheCallback.onConnect(gatt.getDevice());
-                        }
-                );
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                Log.d(TAG, "disconnected");
-                Log.d(TAG, status().toString());
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    stopRequestLoop();
+            mConnectionHandler.post(() -> {
+                if (isConnectedGatt(gatt) && mStartupStep == StartupStep.notification) {
+                    mSensorNotificationsEnabled = status == BluetoothGatt.GATT_SUCCESS;
+                    readFirmwareRevision(gatt);
                 }
-                mainHandler.post(
-                        () -> {
-                            if (mClosed) {
-                                gatt.close();
-                                return;
-                            }
-                            resetSamplingRateGuard();
-                            resetFifoAnchorCandidate();
-                            mStatus = OrpheCoreStatus.none;
-                            mBluetoothDevice = null;
-                            mOrpheCallback.onDisconnect(gatt.getDevice());
-                            startScan();
-                        }
-                );
-            }
+            });
         }
 
         @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
         @Override
-        public void onServicesDiscovered(BluetoothGatt gatt, int status) {
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                outputGattServicesToLog(gatt.getServices());
-                setCharacteristicNotification(gatt, GattUUIDDefine.UUID_SERVICE_ORPHE_OTHER_SERVICE,
-                        GattUUIDDefine.UUID_CHAR_ORPHE_SENSOR_VALUES, true);
-                getDeviceInfo();
-            } else {
-                Log.w(TAG, "onServicesDiscovered received: " + status);
-            }
+        public void onCharacteristicWrite(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
+            final UUID uuid = characteristic.getUuid();
+            mConnectionHandler.post(() -> {
+                if (!isConnectedGatt(gatt)) {
+                    return;
+                }
+                if (mStartupStep == StartupStep.dateTime
+                        && GattUUIDDefine.UUID_CHAR_ORPHE_DATE_TIME.equals(uuid)) {
+                    readInitialSerialNumber(gatt);
+                } else if (mStartupStep == StartupStep.serialNumber
+                        && GattUUIDDefine.UUID_CHAR_ORPHE_DEVICE_INFORMATION.equals(uuid)) {
+                    applyInitialSensorConfig(gatt);
+                }
+            });
         }
 
-        // @Override
-        // public void onCharacteristicWrite(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
-        //     UUID characteristicUuid = characteristic.getUuid();
-        //     if (characteristicUuid == GattUUIDDefine.UUID_CHAR_ORPHE_DEVICE_INFORMATION) {
-        //         Log.d(TAG, "onCharacteristicWrite UUID:" + characteristicUuid
-        //                 + ", status:" + status);
-        //     } else {
-        //         Log.d(TAG, "onCharacteristicWrite UUID is null");
-        //         return;
-        //     }
-        // }
-
-        // @Override
-        // public void onDescriptorWrite(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
-        //     super.onDescriptorWrite(gatt, descriptor, status);
-        //     Log.d(TAG, "onDescriptorWrite Desc UUID:" + descriptor.getUuid().toString()
-        //             + ", status:" + status);
-        //     Log.d(TAG, "                  Char UUID:" + descriptor.getCharacteristic().getUuid().toString());
-        // }
-
-        @RequiresApi(api = Build.VERSION_CODES.O)
         @Override
-        public void onCharacteristicRead(@NonNull BluetoothGatt gatt, @NonNull BluetoothGattCharacteristic characteristic, @NonNull byte[] value, int status) {
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                onRead(gatt, characteristic, value);
-            }
+        public void onCharacteristicRead(@NonNull BluetoothGatt gatt, @NonNull BluetoothGattCharacteristic characteristic,
+                                         @NonNull byte[] value, int status) {
+            dispatchCharacteristicRead(gatt, characteristic, value, status);
         }
 
-        @RequiresApi(api = Build.VERSION_CODES.O)
         @Override
-        public void onCharacteristicRead(@NonNull BluetoothGatt gatt, @NonNull BluetoothGattCharacteristic characteristic, int status) {
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                onRead(gatt, characteristic, characteristic.getValue());
-            }
+        public void onCharacteristicRead(@NonNull BluetoothGatt gatt, @NonNull BluetoothGattCharacteristic characteristic,
+                                         int status) {
+            final byte[] value = characteristic.getValue();
+            dispatchCharacteristicRead(gatt, characteristic, value == null ? null : value.clone(), status);
+        }
+
+        private void dispatchCharacteristicRead(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic,
+                                                @Nullable byte[] value, int status) {
+            final UUID uuid = characteristic.getUuid();
+            mConnectionHandler.post(() -> {
+                if (!isConnectedGatt(gatt)) {
+                    return;
+                }
+                final boolean success = status == BluetoothGatt.GATT_SUCCESS && value != null;
+                if (GattUUIDDefine.UUID_CHAR_ORPHE_GET_FW_NAME.equals(uuid)) {
+                    if (mStartupStep == StartupStep.firmware) {
+                        resolveHardwareRevision(gatt, success ? value : null);
+                    }
+                    return;
+                }
+                if (success) {
+                    onRead(gatt, uuid, value);
+                }
+                if (mStartupStep == StartupStep.deviceInfo
+                        && GattUUIDDefine.UUID_CHAR_ORPHE_DEVICE_INFORMATION.equals(uuid)) {
+                    finishInitialDeviceInfo(gatt);
+                } else if (!success && mStartupStep == StartupStep.dateTime
+                        && GattUUIDDefine.UUID_CHAR_ORPHE_DATE_TIME.equals(uuid)
+                        && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    readInitialSerialNumber(gatt);
+                }
+            });
         }
 
         @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
@@ -1377,106 +1571,40 @@ public class OrpheInsole {
         }
 
         @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
-        private void setCharacteristicNotification(@NonNull BluetoothGatt gatt,
-                                                   UUID serviceUUID, UUID characteristicUUID, boolean enable) {
-            Log.d(TAG, "setCharacteristicNotification");
-            BluetoothGattService service = gatt.getService(serviceUUID);
-            if (service == null) {
-                Log.d(TAG, "Could not get service: " + serviceUUID.toString());
-                return;
+        private void onRead(BluetoothGatt gatt, UUID uuid, byte[] value) {
+            if (mDebugMode) {
+                Log.d(TAG, "onRead:" + uuid + " " + bytesToHex(value));
             }
-            BluetoothGattCharacteristic characteristic = service.getCharacteristic(characteristicUUID);
-            if (characteristic == null) {
-                Log.d(TAG, "Could not get characteristic: " + characteristicUUID.toString());
-                return;
-            }
-            int properties = characteristic.getProperties();
-            if ((properties & BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0) {
-                Log.d(TAG, "Characteristic does not support notification");
-                return;
-            }
-            Log.d(TAG, "setCharacteristicNotification to " + enable);
-            @SuppressLint("MissingPermission") boolean result = gatt.setCharacteristicNotification(characteristic, enable);
-            Log.d(TAG, "setCharacteristicNotification " + (result ? "success" : "fail"));
-            BluetoothGattDescriptor descriptor = characteristic.getDescriptor(GattUUIDDefine.UUID_DESC_CLIENT_CHAR_CONFIG);
-            if (descriptor == null) {
-                Log.d(TAG, "could not get descriptor:" + GattUUIDDefine.UUID_DESC_CLIENT_CHAR_CONFIG.toString());
-                return;
-            }
-            boolean setResult = descriptor.setValue(enable ?
-                    BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    : BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE);
-            Log.d(TAG, "descriptor setresult:" + setResult);
-            @SuppressLint("MissingPermission") boolean writeResult = gatt.writeDescriptor(descriptor);
-            Log.d(TAG, "descriptor writeresult:" + writeResult);
-            if (enable) {
-                mOrpheCallback.onStartNotify(characteristicUUID);
-                Handler handler = new Handler(Looper.getMainLooper());
-                handler.postDelayed(() -> {
-                    syncDateTime();
-                    handler.postDelayed(() -> {
-                        getCurrentSerialNumber();
-                        applySensorConfigAfterNotificationStarted();
-                    }, 500);
-                }, 500);
-            } else {
-                mOrpheCallback.onStopNotify(characteristicUUID);
-            }
-        }
-
-        @RequiresApi(api = Build.VERSION_CODES.O)
-        private void onRead(@NonNull BluetoothGatt gatt, @NonNull BluetoothGattCharacteristic characteristic, @NonNull byte[] value) {
-            final Handler mainHandler = new Handler(Looper.getMainLooper());
-            if(mDebugMode){
-                Log.d(TAG, "onRead:" + characteristic.getUuid().toString() + " " + bytesToHex(value));
-            }
-            // DeviceInfo
-            if (GattUUIDDefine.UUID_CHAR_ORPHE_DEVICE_INFORMATION.equals(characteristic.getUuid())) {
-                // Data
-                mainHandler.post(
-                        () -> {
-                            if (mClosed) {
-                                return;
-                            }
-                            try {
-                                final DeviceInfoValue deviceInfo = DeviceInfoValue.fromBytes(value);
-                                mDeviceInfo = deviceInfo;
-                                notifySideMismatchIfNeeded(gatt.getDevice(), deviceInfo);
-                                mOrpheCallback.gotDeviceInfo(deviceInfo);
-                            } catch (Exception e) {
-                                Log.e(TAG, "Failed to parse device info. length=" + value.length, e);
-                            }
-                        }
-                );
-            }
-            // DateTime
-            if (GattUUIDDefine.UUID_CHAR_ORPHE_DATE_TIME.equals(characteristic.getUuid())) {
-                // Data
-                mainHandler.post(
-                        () -> {
-                            if (mClosed) {
-                                return;
-                            }
-                            try {
-                                final LocalDateTime dateTime = OrpheDateTime.fromBytes(value);
-                                Log.d(TAG, "DateTime: " + dateTime);
-                                if (mSyncDateTimeInProgress) {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        handleSyncDateTimeRead();
-                                    }
-                                } else {
-                                    mOrpheCallback.gotDeviceDateTime(dateTime);
-                                }
-                            } catch (Exception e) {
-                                Log.e(TAG, "Failed to parse date/time. length=" + value.length, e);
-                            }
-                        }
-                );
+            if (GattUUIDDefine.UUID_CHAR_ORPHE_DEVICE_INFORMATION.equals(uuid)) {
+                try {
+                    final DeviceInfoValue deviceInfo = DeviceInfoValue.fromBytes(value);
+                    mDeviceInfo = deviceInfo;
+                    notifySideMismatchIfNeeded(gatt.getDevice(), deviceInfo);
+                    mOrpheCallback.gotDeviceInfo(deviceInfo);
+                } catch (Exception e) {
+                    Log.e(TAG, "Failed to parse device info. length=" + value.length, e);
+                }
+            } else if (GattUUIDDefine.UUID_CHAR_ORPHE_DATE_TIME.equals(uuid)
+                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    final LocalDateTime dateTime = OrpheDateTime.fromBytes(value);
+                    Log.d(TAG, "DateTime: " + dateTime);
+                    if (mSyncDateTimeInProgress && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        handleSyncDateTimeRead();
+                    } else {
+                        mOrpheCallback.gotDeviceDateTime(dateTime);
+                    }
+                } catch (Exception e) {
+                    Log.e(TAG, "Failed to parse date/time. length=" + value.length, e);
+                }
             }
         }
 
         @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
         private void onNotified(@NonNull BluetoothGatt gatt, @NonNull BluetoothGattCharacteristic characteristic, @NonNull byte[] value) {
+            if (!isConnectedGatt(gatt) || value == null || value.length == 0) {
+                return;
+            }
             final long receivedAt = System.currentTimeMillis();
             final Handler mainHandler = new Handler(Looper.getMainLooper());
             if (mDebugMode) {
@@ -1491,14 +1619,10 @@ public class OrpheInsole {
                 // Data
                 mainHandler.post(
                         () -> {
-                            if (mClosed) {
+                            if (!isConnectedGatt(gatt)) {
                                 return;
                             }
                             try {
-                                if (value.length == 0) {
-                                    Log.w(TAG, "Ignored empty sensor notification.");
-                                    return;
-                                }
                                 switch ((byte) value[0]) {
                                     case 53:
                                         if (value.length < 2) {

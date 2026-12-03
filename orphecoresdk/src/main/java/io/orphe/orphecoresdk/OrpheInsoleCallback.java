@@ -109,6 +109,15 @@ public abstract class OrpheInsoleCallback implements OrpheCallback {
     }
 
     /**
+     * 接続したインソールの圧力センサー配置の判定が完了したときのコールバック。
+     * FW情報が取得できない場合はINSL1.0が通知されます。
+     *
+     * @param revision この接続で使う圧力センサー配置
+     */
+    public void onHardwareRevisionResolved(@NonNull OrpheInsoleHardwareRevision revision) {
+    }
+
+    /**
      * 接続されたときのコールバック。
      *
      * @param bluetoothDevice 接続されたBluetoothDeviceが渡されます。

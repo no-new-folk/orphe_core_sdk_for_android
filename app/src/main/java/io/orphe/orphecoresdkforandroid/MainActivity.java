@@ -46,6 +46,7 @@ import io.orphe.orphecoresdk.OrpheCoreSensorConfig;
 import io.orphe.orphecoresdk.OrpheCoreStatus;
 import io.orphe.orphecoresdk.OrpheGyroRange;
 import io.orphe.orphecoresdk.OrpheInsole;
+import io.orphe.orphecoresdk.OrpheInsoleHardwareRevision;
 import io.orphe.orphecoresdk.OrpheInsoleCallback;
 import io.orphe.orphecoresdk.OrpheInsolePressureCalibration;
 import io.orphe.orphecoresdk.OrpheInsoleSamplingRate;
@@ -106,6 +107,8 @@ public class MainActivity extends AppCompatActivity {
     private final LinkedHashMap<String, DeviceCandidate> mFoundDevicesRight = new LinkedHashMap<>();
     private String mDeviceIdLeft;
     private String mDeviceIdRight;
+    private OrpheInsoleHardwareRevision mPressureRevisionLeft;
+    private OrpheInsoleHardwareRevision mPressureRevisionRight;
     // 反対側で接続中の機器を候補から除くために、接続中のアドレスを保持します。
     private String mConnectedAddressLeft;
     private String mConnectedAddressRight;
@@ -168,6 +171,13 @@ public class MainActivity extends AppCompatActivity {
 
     private final OrpheInsoleCallback mOrpheCallbackLeft = new OrpheInsoleCallback() {
         @Override
+        public void onHardwareRevisionResolved(@NonNull OrpheInsoleHardwareRevision revision) {
+            mPressureRevisionLeft = revision;
+            updatePressureChart(true);
+            updateConnectionControls();
+        }
+
+        @Override
         public void gotInsoleValues(OrpheInsoleValue[] values) {
             if (values != null && values.length > 0) {
                 handleSensorSamples(true, SensorSample.fromInsole(values));
@@ -217,6 +227,13 @@ public class MainActivity extends AppCompatActivity {
 
 
     private final OrpheInsoleCallback mOrpheCallbackRight = new OrpheInsoleCallback() {
+        @Override
+        public void onHardwareRevisionResolved(@NonNull OrpheInsoleHardwareRevision revision) {
+            mPressureRevisionRight = revision;
+            updatePressureChart(false);
+            updateConnectionControls();
+        }
+
         @Override
         public void gotInsoleValues(OrpheInsoleValue[] values) {
             if (values != null && values.length > 0) {
@@ -565,10 +582,12 @@ public class MainActivity extends AppCompatActivity {
         updateConnectionButton(mConnectButtonRight, "Right", rightStatus, mFoundDevicesRight.size());
         // 圧力補正はINSOLEだけが対象です。
         mCalibrationButtonLeft.setEnabled(
-                connectedDeviceType(true) == SensorSample.DeviceType.insole && hasText(mDeviceIdLeft)
+                connectedDeviceType(true) == SensorSample.DeviceType.insole
+                        && hasText(mDeviceIdLeft) && mPressureRevisionLeft != null
         );
         mCalibrationButtonRight.setEnabled(
-                connectedDeviceType(false) == SensorSample.DeviceType.insole && hasText(mDeviceIdRight)
+                connectedDeviceType(false) == SensorSample.DeviceType.insole
+                        && hasText(mDeviceIdRight) && mPressureRevisionRight != null
         );
 
         final boolean scanning = mScanningLeft || mScanningRight;
@@ -757,13 +776,16 @@ public class MainActivity extends AppCompatActivity {
         final String deviceLabel = hasText(selectedDeviceId)
                 ? selectedDeviceId
                 : resolveDeviceId(bluetoothDevice, null);
+        (left ? mLeftPressureChart : mRightPressureChart).clear();
         candidatesFor(left).clear();
         if (left) {
             mDeviceIdLeft = null;
             mConnectedAddressLeft = null;
+            mPressureRevisionLeft = null;
         } else {
             mDeviceIdRight = null;
             mConnectedAddressRight = null;
+            mPressureRevisionRight = null;
         }
         setScanning(left, true);
         final TextView statusView = left
@@ -894,8 +916,10 @@ public class MainActivity extends AppCompatActivity {
     private void showPressureCalibrationDialog(boolean left) {
         final OrpheInsole insole = left ? mOrpheLeft : mOrpheRight;
         final String deviceId = left ? mDeviceIdLeft : mDeviceIdRight;
+        final OrpheInsoleHardwareRevision revision = left ? mPressureRevisionLeft : mPressureRevisionRight;
         if (insole == null
                 || connectedDeviceType(left) != SensorSample.DeviceType.insole
+                || revision == null
                 || !hasText(deviceId)) {
             Toast.makeText(this, "Connect the insole first", Toast.LENGTH_SHORT).show();
             return;
@@ -904,12 +928,15 @@ public class MainActivity extends AppCompatActivity {
         PressureCalibrationDialog.show(
                 this,
                 sideLabel + " pressure calibration",
+                revision,
                 mPressureCalibrationStorage.load(deviceId),
                 new PressureCalibrationDialog.Listener() {
                     @Override
                     public void onSave(@NonNull OrpheInsolePressureCalibration calibration) {
                         mPressureCalibrationStorage.save(deviceId, calibration);
-                        insole.setPressureCalibration(calibration);
+                        if (deviceId.equals(left ? mDeviceIdLeft : mDeviceIdRight)) {
+                            insole.setPressureCalibration(calibration);
+                        }
                         Toast.makeText(
                                 MainActivity.this,
                                 sideLabel + " calibration saved",
@@ -920,7 +947,9 @@ public class MainActivity extends AppCompatActivity {
                     @Override
                     public void onReset() {
                         mPressureCalibrationStorage.clear(deviceId);
-                        insole.setPressureCalibration(OrpheInsolePressureCalibration.DEFAULT);
+                        if (deviceId.equals(left ? mDeviceIdLeft : mDeviceIdRight)) {
+                            insole.setPressureCalibration(OrpheInsolePressureCalibration.DEFAULT);
+                        }
                         Toast.makeText(
                                 MainActivity.this,
                                 sideLabel + " calibration reset",
@@ -1059,18 +1088,18 @@ public class MainActivity extends AppCompatActivity {
     /** 接続中のデバイス種別に応じて、グラフの表示と設定表示を更新します。 */
     private void updateDeviceTypeViews() {
         updateSensorSettingButtons();
-        updatePressureChartAvailability(mLeftPressureChart, connectedDeviceType(true));
-        updatePressureChartAvailability(mRightPressureChart, connectedDeviceType(false));
+        updatePressureChart(true);
+        updatePressureChart(false);
     }
 
-    private void updatePressureChartAvailability(
-            @Nullable SensorLineChartView pressureChart,
-            @Nullable SensorSample.DeviceType deviceType
-    ) {
+    private void updatePressureChart(boolean left) {
+        final SensorLineChartView pressureChart = left ? mLeftPressureChart : mRightPressureChart;
         if (pressureChart == null) {
             return;
         }
-        pressureChart.setUnavailableMessage(deviceType == SensorSample.DeviceType.core
+        final OrpheInsoleHardwareRevision revision = left ? mPressureRevisionLeft : mPressureRevisionRight;
+        pressureChart.configure(left ? "Left pressure" : "Right pressure", SensorSample.pressureChartLabels(revision));
+        pressureChart.setUnavailableMessage(connectedDeviceType(left) == SensorSample.DeviceType.core
                 ? "COREには圧力センサーがありません"
                 : null);
     }
@@ -1113,11 +1142,11 @@ public class MainActivity extends AppCompatActivity {
         mLeftAccChart.configure("Left acc", "X", "Y", "Z");
         mLeftGyroChart.configure("Left gyro", "X", "Y", "Z");
         mLeftQuatChart.configure("Left quat", "W", "X", "Y", "Z");
-        mLeftPressureChart.configure("Left pressure", "TO", "MO", "TI", "C", "MI", "H");
         mRightAccChart.configure("Right acc", "X", "Y", "Z");
         mRightGyroChart.configure("Right gyro", "X", "Y", "Z");
         mRightQuatChart.configure("Right quat", "W", "X", "Y", "Z");
-        mRightPressureChart.configure("Right pressure", "TO", "MO", "TI", "C", "MI", "H");
+        updatePressureChart(true);
+        updatePressureChart(false);
     }
 
     private void handleSensorSamples(boolean left, SensorSample[] samples) {
@@ -1127,9 +1156,11 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             if (left) {
-                appendSensorSamples(samples, mLeftAccChart, mLeftGyroChart, mLeftQuatChart, mLeftPressureChart);
+                appendSensorSamples(samples, mLeftAccChart, mLeftGyroChart, mLeftQuatChart,
+                        mPressureRevisionLeft == null ? null : mLeftPressureChart);
             } else {
-                appendSensorSamples(samples, mRightAccChart, mRightGyroChart, mRightQuatChart, mRightPressureChart);
+                appendSensorSamples(samples, mRightAccChart, mRightGyroChart, mRightQuatChart,
+                        mPressureRevisionRight == null ? null : mRightPressureChart);
             }
             updateMeasurementStatus();
         });
@@ -1140,7 +1171,7 @@ public class MainActivity extends AppCompatActivity {
             SensorLineChartView accChart,
             SensorLineChartView gyroChart,
             SensorLineChartView quatChart,
-            SensorLineChartView pressureChart
+            @Nullable SensorLineChartView pressureChart
     ) {
         for (SensorSample sample : samples) {
             accChart.addValues(sample.accX, sample.accY, sample.accZ);
@@ -1148,7 +1179,7 @@ public class MainActivity extends AppCompatActivity {
             if (quatChart.getVisibility() == View.VISIBLE) {
                 quatChart.addValues(sample.quatW, sample.quatX, sample.quatY, sample.quatZ);
             }
-            if (sample.pressures != null) {
+            if (pressureChart != null && sample.pressures != null) {
                 pressureChart.addValues(sample.pressures);
             }
         }

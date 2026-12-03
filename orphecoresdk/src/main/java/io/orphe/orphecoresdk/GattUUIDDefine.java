@@ -41,6 +41,10 @@ public class GattUUIDDefine {
     public static final UUID UUID_CHAR_ORPHE_SENSOR_VALUES
             = UUID.fromString("f3f9c7ce-46ee-4205-89ac-abe64e626c0f");
 
+    /** ORPHE INSOLEのファームウェア情報を読み取るキャラクタリスティックUUID。 */
+    public static final UUID UUID_CHAR_ORPHE_GET_FW_NAME
+            = UUID.fromString("690ecd23-c460-4ce3-8b5c-c0de65eb02d2");
+
     /**
      * ORPHE COREのRealtimeAnalysis関連のキャラクタリスティックUUID。
      */

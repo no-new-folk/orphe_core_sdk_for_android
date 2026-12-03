@@ -79,7 +79,7 @@ CSVの`timestamp`列（センサー値の計測時刻）と`receivedAt`列（SDK
 
 ### 圧力補正値を設定する
 
-- 左右のインソールへ接続すると、それぞれの`Pressure Calibration`ボタンが有効になります。
+- 左右のインソールの圧力センサー配置を判定すると、それぞれの`Pressure Calibration`ボタンが有効になります。圧力グラフと校正画面は接続した機器の配置に合わせて部位名を表示します。
 - 6点の圧力センサーごとに`coefficient1`、`coefficient2`、`coefficient3`、`threshold`を入力し、`Save`を押すと受信中の圧力値へ即時反映されます。
 - 設定はデバイスID別に端末へ保存され、同じデバイスへ再接続したときに自動で適用されます。
 - `Reset to defaults`を押すと、そのデバイスの保存値を削除し、全6点を既定値へ戻します。
@@ -328,6 +328,19 @@ CSVの`timestamp`列（センサー値の計測時刻）と`receivedAt`列（SDK
     ```java
     mOrpheInsole.setSensorRequestMode(OrpheSensorRequestMode.realtimeForInsole);
     ```
+
+### INSOLE の圧力センサー配置
+
+SDK は接続時の FW 情報から、圧力センサーの配置を機器ごとに判定します。INSOLE の FW が `INSL-1-0001` 以降（major が 1、minor が 1 以上）または `INSL-1-0000-20260622-01` の場合は INSL1.1 です。その他の FW と FW 不明時は INSL1.0 です。
+
+配置の判定結果は `OrpheInsoleCallback.onHardwareRevisionResolved(revision)` で通知され、`OrpheInsole.getHardwareRevision()` でも取得できます。接続前と判定完了前の getter は INSL1.0 を返します。表示名は `revision.pressureSensorLabel(sensorPosition)` で取得できます。
+
+| BLE チャンネル | INSL1.0 | INSL1.1 | SDK フィールド・CSV 列 | 校正キー |
+|---|---|---|---|---|
+| ch4 | 中足部中央 | 小趾球 | `pressureCenter` | `center` |
+| ch5 | 中足部外側 | 土踏まず外側 | `pressureMidOutside` | `midOutside` |
+
+ch1・ch2・ch3・ch6 の位置は両版で共通です。BLE のチャンネル順と SDK・CSV の既存のフィールド名および列順はどちらの版でも共通です。
 
 - 圧力の変換係数は`setPressureCalibration`メソッドで6点分を一括設定できます。各部位に`coefficient1`、`coefficient2`、`coefficient3`、`threshold`を設定できます。
 
