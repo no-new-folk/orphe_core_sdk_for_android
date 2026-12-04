@@ -511,6 +511,20 @@ ch1・ch2・ch3・ch6 の位置は両版で共通です。BLE のチャンネル
         OrpheSensorValue[] currentValues = mOrphe.getFifoValues();
         ```
 
+    - COREの`request` / `fifo`では、SDKがCOREをrequest送信へ切り替えます。切替コマンドには応答がないため、切替後もRealtimeパケット（0x32、1シリアル4時点）が届き続けた場合はモード未反映とみなしてRealtimeパケットを破棄し、切替と受信準備を最大5回やり直します。それでも切り替わらない場合、またはFIFO開始前の蓄積リセットに応答がない場合は`OrpheCoreCallback.onReceiveModeError`が呼ばれます。この状態では欠損回収は行われません。
+
+        ```java
+        OrpheCoreCallback callback = new OrpheCoreCallback() {
+            @Override
+            public void onReceiveModeError(OrpheSensorReceiveMode receiveMode, OrpheReceiveModeError error) {
+                // modeChangeFailed: COREがrequest送信に切り替わらない
+                // fifoInitializationFailed: FIFO開始前の蓄積リセットに応答がない
+            }
+        };
+        ```
+
+    - FIFOが動作しているかは、記録した値の`dataPosition`で確認できます。FIFO（0x36）では1シリアルにつき`dataPosition`が0〜7の8時点、Realtime（0x32）では0〜3の4時点です。`dataPosition`が0〜3しかない場合は、COREがRealtime送信のままで欠損回収が行われていません。原因の調査には、`Orphe`の`debugMode`を`true`にして`setDeviceInfo:0D02 result=…`（モード切替の書き込み結果）や`FIFO initialization failed`のログを確認してください。
+
     - SDK内の姿勢計算は`orphe_insole`と同じMadgwick 6軸フィルタ（初期姿勢`[w,x,y,z] = [1,0,0,0]`、`beta = 0.1`、`dt = 5ms`）を使用します。加速度・ジャイロのX/Y/ZはBLE復号値を並べ替え・符号反転せず使用し、ジャイロだけdpsからrad/sへ変換します。磁気センサーを使わないため、roll/pitchは重力で補正されますがyawには時間経過によるドリフトがあります。
 
     - INSOLEのジャイロ物理値は、LSM6DSOXのデータシート感度を用いて`生値[LSB] × 感度[dps/LSB]`で換算します。フルスケールを`生値 ÷ 32768 × レンジ`で割る換算は使用しません（データシート感度に対して約12.8%小さい値になるため）。

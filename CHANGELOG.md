@@ -1,9 +1,15 @@
 # Change Log
 
-## 2026-12-03
+## 0.7.0 — 2026-12-04
 
+- **CHORE**: SDK とサンプルアプリのバージョンを 0.7.0 に更新し、`archives/orphecoresdk-release-0.7.0.aar` を追加しました。
 - **FEAT**: ORPHE INSOLE の FW を読み取り、INSL1.0 / INSL1.1 の圧力センサー配置を判定します。サンプルアプリの圧力グラフと校正画面は左右それぞれの配置に合わせて ch4・ch5 を表示します。
 - **DOCS**: 圧力センサー配置の取得方法と、既存の SDK フィールド・CSV 列・校正キーの対応を README に追記しました。
+- **FIX**: ORPHE COREで`fifo` / `request`を指定しても、COREがRealtime送信のまま切り替わらず、欠損回収が一度も行われないことがある問題を修正。COREをrequest送信へ切り替えるコマンド（`{13, 2}`）を1回書き込むだけで、結果を確認していなかったため、直前の時刻同期などGATTの他の操作と重なって書き込みが失敗すると、そのまま気付けませんでした。この状態ではRealtimeパケット（0x32）がFIFOの値として通知され、Realtimeと同じ欠損が発生していました
+- **FIX**: `Orphe`のGATT操作（DEVICE_INFORMATION / DATE_TIMEの読み書き、Notify有効化のdescriptor書き込み）を1件ずつ直列に実行するキューを追加。完了コールバックを待ってから次の操作を発行し、BUSYで発行できなかった操作は再試行します。従来は同時に発行した操作が黙って失われることがありました
+- **FEAT**: COREの`request` / `fifo`中に、切替後の猶予（1.5秒）を過ぎてもRealtimeパケットが届く場合はモード未反映とみなし、切替と受信準備（FIFOでは蓄積リセットと要求ループ）を最大5回やり直すようにしました。この間のRealtimeパケットはFIFOの値として扱わずに破棄します
+- **FEAT**: `OrpheCoreCallback.onReceiveModeError(OrpheSensorReceiveMode, OrpheReceiveModeError)`と`OrpheReceiveModeError`を追加。モード切替をやり直しても切り替わらない場合（`modeChangeFailed`）や、FIFO開始前の蓄積リセットに応答がない場合（`fifoInitializationFailed`）に通知します。従来はログ出力のみでした
+- **DOCS**: READMEに、記録した値の`dataPosition`でFIFOが動作しているかを確認する方法を追記
 
 ## 2026-11-05
 

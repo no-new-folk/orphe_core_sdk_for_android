@@ -50,6 +50,21 @@ public abstract class OrpheCoreCallback implements OrpheCallback {
     }
 
     /**
+     * request / fifo受信の準備に失敗したときのコールバック。
+     * SDKはモード切替と受信準備を自動でやり直しますが、上限回数を超えても切り替わらない場合に呼ばれます。
+     * この状態ではfifoの欠損回収は行われず、Realtimeパケットは破棄されます。
+     *
+     * @param receiveMode 設定されている受信方式
+     * @param error 失敗の理由
+     */
+    public void onReceiveModeError(
+            @NonNull OrpheSensorReceiveMode receiveMode,
+            @NonNull OrpheReceiveModeError error
+    ) {
+
+    }
+
+    /**
      * ORPHE COREのDeviceInfoが取得されたときのコールバック。
      * DeviceInfo中にバッテリーの情報が含まれます。
      *
