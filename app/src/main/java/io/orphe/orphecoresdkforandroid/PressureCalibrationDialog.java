@@ -4,11 +4,14 @@ import android.content.Context;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 
+import io.orphe.orphecoresdk.OrpheInsoleHardwareRevision;
 import io.orphe.orphecoresdk.OrpheInsolePressureCalibration;
+import io.orphe.orphecoresdk.OrpheInsolePressureSensorLabel;
 import io.orphe.orphecoresdk.OrpheInsolePressureCoefficient;
 
 /**
@@ -28,6 +31,7 @@ final class PressureCalibrationDialog {
             @NonNull Context context,
             @NonNull String title,
             @NonNull OrpheInsolePressureCalibration initialCalibration,
+            @NonNull OrpheInsoleHardwareRevision hardwareRevision,
             @NonNull Listener listener
     ) {
         final View content = LayoutInflater.from(context).inflate(
@@ -35,6 +39,10 @@ final class PressureCalibrationDialog {
                 null,
                 false
         );
+        // ch4（center）とch5（midOutside）の部位はハードウェア版で変わる
+        final OrpheInsolePressureSensorLabel[] labels = hardwareRevision.pressureSensorLabels();
+        ((TextView) content.findViewById(R.id.label_center)).setText("ch4: " + labels[3].en);
+        ((TextView) content.findViewById(R.id.label_mid_outside)).setText("ch5: " + labels[4].en);
         final EditText[] coefficient1Fields = findFields(content, new int[]{
                 R.id.input_toe_inside_c1,
                 R.id.input_mid_inside_c1,

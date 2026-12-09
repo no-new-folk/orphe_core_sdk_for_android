@@ -52,6 +52,8 @@ public class OrpheInsole {
     private static final long SENSOR_COMMAND_INTERVAL_MS = 100L;
     private static final int SAMPLING_RATE_MAX_RETRY_COUNT = 3;
     private static final long SAMPLING_RATE_RETRY_DELAY_MS = 500L;
+    private static final int FIRMWARE_NAME_READ_TRY_COUNT = 3;
+    private static final long FIRMWARE_NAME_READ_RETRY_DELAY_MS = 100L;
     private final Context mContext;
     private final OrpheInsoleCallback mOrpheCallback;
     private BluetoothLeScanner mBluetoothLeScanner;
@@ -224,6 +226,36 @@ public class OrpheInsole {
      * @return 最新のシリアルナンバーを取得した日時
      */
     public LocalDateTime getLatestSerialNumberTime() { return mLatestSerialNumberTime; }
+
+    @Nullable
+    private volatile OrpheFirmwareInfo mFirmwareInfo;
+    @NonNull
+    private volatile OrpheInsoleHardwareRevision mHardwareRevision = OrpheInsoleHardwareRevision.INSL1_0;
+    /** 接続ごとに進める。古い接続のFW名読み取り結果を捨てるために使う。 */
+    private int mFirmwareReadGeneration;
+    private boolean mFirmwareInfoResolved;
+
+    /**
+     * 接続後に読み取ったファームウェア情報を返します。
+     *
+     * @return FW情報。未取得、または読み取れなかった場合はnull。
+     */
+    @Nullable
+    public OrpheFirmwareInfo firmwareInfo() {
+        return mFirmwareInfo;
+    }
+
+    /**
+     * 接続中のORPHE INSOLEのハードウェア版（圧力センサーの配置）を返します。
+     * FW情報から判定し、未取得・FW不明の場合は{@link OrpheInsoleHardwareRevision#INSL1_0}です。
+     * 判定が確定したときに{@link OrpheInsoleCallback#gotFirmwareInfo}が呼ばれます。
+     *
+     * @return ハードウェア版。
+     */
+    @NonNull
+    public OrpheInsoleHardwareRevision hardwareRevision() {
+        return mHardwareRevision;
+    }
 
     /**
      * 現在のDeviceInfoを返します。
@@ -506,6 +538,61 @@ public class OrpheInsole {
         }
     }
 
+
+    private boolean mFirmwareReadStarted;
+
+    /** 接続・切断時にFW情報と判定結果を初期化する（メインスレッドで呼ぶ）。 */
+    private void resetFirmwareInfo() {
+        mFirmwareReadGeneration++;
+        mFirmwareReadStarted = false;
+        mFirmwareInfoResolved = false;
+        mFirmwareInfo = null;
+        mHardwareRevision = OrpheInsoleHardwareRevision.INSL1_0;
+    }
+
+    /**
+     * GET_FW_NAMEを読みます。キャラクタリスティックがなければFW不明として確定し、
+     * 他のGATT操作中で読み取りを開始できなければ少し待って再試行します（メインスレッドで呼ぶ）。
+     */
+    @SuppressLint("MissingPermission")
+    private void readFirmwareName(final int generation, final int remainingTryCount) {
+        if (mClosed || generation != mFirmwareReadGeneration || mFirmwareInfoResolved
+                || mStatus != OrpheCoreStatus.connected || mBluetoothGatt == null) {
+            return;
+        }
+        final BluetoothGattService service =
+                mBluetoothGatt.getService(GattUUIDDefine.UUID_SERVICE_ORPHE_OTHER_SERVICE);
+        final BluetoothGattCharacteristic characteristic = service == null
+                ? null
+                : service.getCharacteristic(GattUUIDDefine.UUID_CHAR_ORPHE_GET_FW_NAME);
+        if (characteristic == null) {
+            Log.d(TAG, "GET_FW_NAME is not available. Treat as unknown firmware.");
+            resolveFirmwareInfo(null);
+            return;
+        }
+        if (mBluetoothGatt.readCharacteristic(characteristic)) {
+            return;
+        }
+        if (remainingTryCount <= 1) {
+            Log.w(TAG, "Could not read GET_FW_NAME. Treat as unknown firmware.");
+            resolveFirmwareInfo(null);
+            return;
+        }
+        mHandler.postDelayed(
+                () -> readFirmwareName(generation, remainingTryCount - 1),
+                FIRMWARE_NAME_READ_RETRY_DELAY_MS
+        );
+    }
+
+    /** FW情報からハードウェア版を確定し、コールバックへ通知する（メインスレッドで呼ぶ）。 */
+    private void resolveFirmwareInfo(@Nullable final OrpheFirmwareInfo firmwareInfo) {
+        mFirmwareInfoResolved = true;
+        mFirmwareInfo = firmwareInfo;
+        mHardwareRevision = OrpheInsoleHardwareRevision.from(firmwareInfo);
+        Log.d(TAG, "Pressure sensor layout: " + mHardwareRevision.label
+                + " (FW " + (firmwareInfo == null ? "unknown" : firmwareInfo.name) + ")");
+        mOrpheCallback.gotFirmwareInfo(firmwareInfo, mHardwareRevision);
+    }
 
     /**
      * デバイスの設定情報を読み取ります。
@@ -1259,6 +1346,7 @@ public class OrpheInsole {
                             }
                             resetSamplingRateGuard();
                             resetFifoAnchorCandidate();
+                            resetFirmwareInfo();
                             mStatus = OrpheCoreStatus.connected;
                             mOrpheCallback.onConnect(gatt.getDevice());
                         }
@@ -1277,6 +1365,7 @@ public class OrpheInsole {
                             }
                             resetSamplingRateGuard();
                             resetFifoAnchorCandidate();
+                            resetFirmwareInfo();
                             mStatus = OrpheCoreStatus.none;
                             mBluetoothDevice = null;
                             mOrpheCallback.onDisconnect(gatt.getDevice());
@@ -1446,6 +1535,22 @@ public class OrpheInsole {
                             } catch (Exception e) {
                                 Log.e(TAG, "Failed to parse device info. length=" + value.length, e);
                             }
+                            // 接続直後の1回だけ、DeviceInfoの読み取り完了後にFW名を読む（GATT操作を重ねない）
+                            if (!mFirmwareInfoResolved && !mFirmwareReadStarted) {
+                                mFirmwareReadStarted = true;
+                                readFirmwareName(mFirmwareReadGeneration, FIRMWARE_NAME_READ_TRY_COUNT);
+                            }
+                        }
+                );
+            }
+            // FW name
+            if (GattUUIDDefine.UUID_CHAR_ORPHE_GET_FW_NAME.equals(characteristic.getUuid())) {
+                mainHandler.post(
+                        () -> {
+                            if (mClosed || mFirmwareInfoResolved) {
+                                return;
+                            }
+                            resolveFirmwareInfo(OrpheFirmwareInfo.fromBytes(value));
                         }
                 );
             }

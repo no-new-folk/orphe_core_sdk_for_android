@@ -608,27 +608,27 @@ public class OrpheInsoleValue {
     public final long endTime;
 
     /**
-     * 圧力１
+     * ch3（つま先外側）の圧力[N]。
      */
     @NonNull public final double pressureToeOutside;
     /**
-     * 圧力２
+     * ch5の圧力[N]。INSL1.0では中足部外側、INSL1.1では土踏まず外側です（{@link OrpheInsoleHardwareRevision}）。
      */
     @NonNull public final double pressureMidOutside;
     /**
-     * 圧力３
+     * ch1（つま先内側）の圧力[N]。
      */
     @NonNull public final double pressureToeInside;
     /**
-     * 圧力４
+     * ch4の圧力[N]。INSL1.0では中足部中央、INSL1.1では小趾球です（{@link OrpheInsoleHardwareRevision}）。
      */
     @NonNull public final double pressureCenter;
     /**
-     * 圧力５
+     * ch2（母趾球）の圧力[N]。
      */
     @NonNull public final double pressureMidInside;
     /**
-     * 圧力６
+     * ch6（踵）の圧力[N]。
      */
     @NonNull public final double pressureHeel;
 

@@ -3,6 +3,7 @@ package io.orphe.orphecoresdk;
 import android.bluetooth.BluetoothDevice;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -69,6 +70,17 @@ public abstract class OrpheInsoleCallback implements OrpheCallback {
      *
      * @param dateTime デバイスの時刻。
      */
+    /**
+     * 接続後にファームウェア情報を読み取ったときに呼ばれます。
+     *
+     * @param firmwareInfo 読み取ったFW情報。読み取れなかった場合（GET_FW_NAMEがない旧個体など）はnull。
+     * @param hardwareRevision FW情報から判定した圧力センサーの配置。FW不明は{@link OrpheInsoleHardwareRevision#INSL1_0}。
+     */
+    public void gotFirmwareInfo(@Nullable OrpheFirmwareInfo firmwareInfo,
+                                @NonNull OrpheInsoleHardwareRevision hardwareRevision) {
+
+    }
+
     public void gotDeviceDateTime(LocalDateTime dateTime) {
 
     }

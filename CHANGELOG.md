@@ -1,5 +1,17 @@
 # Change Log
 
+## 2026-11-30
+
+### Changes
+
+---
+
+- **CHORE**: SDK バージョンを 0.7.0 に更新し、`archives/orphecoresdk-release-0.7.0.aar` とサンプルAPK `orphe-core-sdk-sample-0.7.0.apk` を追加
+- **FEAT**: ORPHE INSOLEの接続時にFW名（GET_FW_NAME）を読み、圧力センサーの配置（ハードウェア版 INSL1.0 / INSL1.1）を判定するようにしました。`OrpheInsole#hardwareRevision()`・`OrpheInsole#firmwareInfo()`と`OrpheInsoleCallback#gotFirmwareInfo`で参照できます。`INSL-1-0001`と`INSL-1-0000-20260622-01`をINSL1.1、それ以外とFW不明をINSL1.0とします
+- **FEAT**: `OrpheFirmwareInfo`（GET_FW_NAMEのデコード）、`OrpheInsoleHardwareRevision`、`OrpheInsolePressureSensorLabel`（ch1〜6の部位名）を追加
+- **DOCS**: INSL1.1では`pressureCenter`（ch4）が小趾球、`pressureMidOutside`（ch5）が土踏まず外側であることを、Javadoc・READMEに明記しました。フィールド名とチャンネルの対応は変えていません
+- **CHANGE**: サンプルアプリで、INSL1.1の個体の圧力グラフ凡例と補正ダイアログのch4・ch5の見出しを新配置の部位名に切り替えるようにしました
+
 ## 2026-11-05
 
 ### Changes
